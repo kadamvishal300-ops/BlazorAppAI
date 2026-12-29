@@ -1,0 +1,120 @@
+﻿@page "/aichat"
+@rendermode InteractiveServer
+@using Microsoft.Extensions.AI
+@using BlazorAppAI.Models
+@using System.Text
+@using Markdig
+@inject IChatClient ChatClient
+@inject IJSRuntime JSRuntime
+
+
+<h3 class="text-center fw-bold">AI Integration in Blazor App</h3>
+
+<div class="chat-container">
+    <div class="chat-messages" @ref="messagesContainer">
+        @foreach (var message in Messages)
+        {
+            <div class="chat-message @(message.IsUser ? "user-message" : "ai-message")">
+                @if (message.IsUser)
+                {
+                    @message.Content
+                }
+                else
+                {
+                    @((MarkupString)Markdown.ToHtml(message.Content))
+                }
+            </div>
+        }
+    </div>
+    <div class="chat-input-area">
+        <input type="text"
+               @bind="userInput"
+               @bind:event="oninput"
+               @onkeyup="HandleKeyUp"
+               placeholder="Type your message..."
+               class="chat-input"
+               disabled="@isStreaming" />
+        <button @onclick="SendMessage" class="send-button" disabled="@isStreaming">Send</button>
+    </div>
+</div>
+
+@code {
+    private string userInput = string.Empty;
+    private ElementReference messagesContainer;
+    private List<ChatMessageModel> Messages = new();
+    private bool isStreaming = false;
+
+    private async Task SendMessage()
+    {
+        if (string.IsNullOrWhiteSpace(userInput) || isStreaming) return;
+
+        var prompt = userInput;
+        userInput = string.Empty; // Clear input immediately
+
+        Messages.Add(new ChatMessageModel
+        {
+            Content = prompt,
+            IsUser = true
+        });
+
+        // Build conversation history for context
+        var chatHistory = Messages
+            .Select(m => new ChatMessage(m.IsUser ? ChatRole.User : ChatRole.Assistant, m.Content))
+            .ToList();
+
+        var aiResponse = new StringBuilder();
+        Messages.Add(new ChatMessageModel
+        {
+            Content = "",
+            IsUser = false
+        });
+
+        try
+        {
+            isStreaming = true;
+            await InvokeAsync(StateHasChanged);
+            await ScrollToBottom();
+
+            await foreach (var chunk in ChatClient.GetStreamingResponseAsync(chatHistory))
+            {
+                if (chunk.Text != null)
+                {
+                    aiResponse.Append(chunk.Text);
+                    Messages[^1].Content = aiResponse.ToString();
+                    await InvokeAsync(StateHasChanged);
+                    await ScrollToBottom();
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Messages[^1].Content = $"Error: {ex.Message}";
+        }
+        finally
+        {
+            isStreaming = false;
+            await InvokeAsync(StateHasChanged);
+            await ScrollToBottom();
+        }
+    }
+
+    private async Task ScrollToBottom()
+    {
+        try
+        {
+            await JSRuntime.InvokeVoidAsync("scrollToBottom", messagesContainer);
+        }
+        catch
+        {
+            // Ignore JS interop errors during early render/disconnect
+        }
+    }
+
+    private async Task HandleKeyUp(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+        {
+            await SendMessage();
+        }
+    }
+}
